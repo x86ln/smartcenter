@@ -1,34 +1,80 @@
 # SmartCenter
 
-An independent native Windows 11 (x64) recreation of the classic 1997 **Lotus SmartCenter** filing-cabinet desktop organizer.
+An independent native **Windows 11 (x64)** recreation of the classic 1997 **Lotus SmartCenter** filing-cabinet desktop organizer — preserving the bevels, handles, hanging folder tabs, tactile buttons, and tear-off desktop reminders of late-1990s personal software.
 
-No Electron. No accounts. No telemetry. No internet dependency. Small, quiet, dependable, and entirely yours.
+**No Electron. No accounts. No subscriptions. No telemetry. No internet dependency. No installer required.**  
+Just a single **1.91 MB** statically linked native Win32 executable (`SmartCenter.exe`) that lives quietly along the edge of your desktop.
+
+![SmartCenter — Classic Slate (1997) with open Programs, Reminders, Calendar, and Addresses drawers plus a floating desktop sticky note](docs/screenshots/classic-slate-hero.png)
+
+---
+
+## Download & Quick Start
+
+1. Download **`SmartCenter.exe`** from the **[Releases](https://github.com/x86ln/smartcenter/releases/latest)** page.
+2. Place `SmartCenter.exe` anywhere you like (for example, `Documents\SmartCenter\SmartCenter.exe` or `%LOCALAPPDATA%\Programs\SmartCenter\SmartCenter.exe`) and double-click it — **zero runtime dependencies** (statically linked MSVC runtime + embedded SQLite; imports only standard Windows OS DLLs).
+3. *(Optional)* Click **SmartCenter → Cabinet Properties...** and tick **"Start SmartCenter automatically when Windows starts"** (uses a standard per-user `HKCU\...\Run` entry — no administrator rights required).
+
+All your drawers, shortcuts, reminders, appointments, contacts, and automatic daily rolling backups are stored locally in `%APPDATA%\SmartCenter\`.
+
+---
+
+## Gallery
+
+### Calendar Month Picker & Rolodex Address Cards
+| Tear-Off Desk Calendar & Pop-Out Month Picker | Vertical A–Z Rolodex & Business/Home Contact Card |
+| :---: | :---: |
+| ![Calendar Drawer with Month Picker](docs/screenshots/calendar-month-picker.png) | ![Addresses Drawer with Contact Card](docs/screenshots/address-contact-card.png) |
+
+### Millennium Cobalt, Chrome Pull Handles & Multi-Day Calendar (1–7 Days)
+Click the classic ridged vertical bars (`||||||`) at the bottom-right of the Calendar drawer to expand from 1 day up to a full 7-day spread side-by-side:
+
+![Millennium Cobalt finish with Chrome filing-cabinet pulls and 3-day Calendar](docs/screenshots/millennium-cobalt-3day.png)
+
+### Executive Oak Woodgrain & Bottom Screen Anchoring
+Anchor SmartCenter to either the **top** or **bottom** edge of any monitor (with optional **Auto-Hide**). Bottom-docked drawers slide upward with their traveling drawer face cleanly at the top:
+
+![Executive Oak woodgrain cabinet anchored along the bottom opening upward](docs/screenshots/executive-oak-bottom.png)
+
+---
 
 ## Features
-- **Filing Cabinet Drawer Bar**: Docked horizontally to the top or bottom of your monitor using Windows `SHAppBarMessage` (with optional Auto-Hide and multi-monitor support).
-- **Authentic 1997 Visual Language**: Sculpted 3D bevels, brushed/woodgrain finishes (5 classic themes), tactile drawer pull handles, open-drawer caps with `[≡]` menu controls, traveling drawer front plates, sloped hanging file folder tabs, and ridged `[◄ |||] [||| ►]` carousel scroll arrows.
-- **Shortcuts & Auto-Populated File Folders**: Drag and drop programs, documents, folders, or shortcuts directly from Windows Explorer, or link a folder to any real directory on disk for live automatic updates (`ReadDirectoryChangesW`).
-- **Reminders & Tear-Off Floating Sticky Notes**: Stacked yellow reminder note cards with 3D checkboxes and inline editing. Drag any note card physically out of the Reminders drawer onto your desktop to pin it above other windows (`WS_EX_TOPMOST`); drag it back into the drawer anytime to re-dock it.
-- **Calendar Drawer**: Desk tear-off calendar card with clickable pop-out Month picker, cream legal-pad day schedule with red current-time marker, sunrise/moon hour shifting, and classic ridged bars (`||||||`) to expand from 1 to 7 days side-by-side.
-- **Address Book Drawer**: Vertical A–Z + `#` Rolodex index tab strip, quick search, and pop-out Business/Home contact cards with one-click copy and `mailto:` links.
-- **Persistent SQLite Storage & Automatic Local Backups**: Stored locally in `%APPDATA%\SmartCenter\smartcenter.db` with automatic daily rolling backups and one-click restore.
+
+- **Authentic Filing Cabinet Interface**: Sculpted 3D bevels, brushed steel or woodgrain finishes (*Classic Slate 1997*, *Millennium Cobalt*, *Warm Office Putty*, *Lotus Forest Teal*, *Executive Oak*), selectable handle styles (*Sculpted Bar*, *Chrome Filing Pull*, *Classic Flat Bevel*), traveling drawer front plates, sloped hanging file folder tabs, and ridged `[◄ |||] [||| ►]` carousel scroll arrows.
+- **Native Desktop Docking (`SHAppBarMessage`)**: Reserves desktop work-area space cleanly along the top or bottom edge of your chosen monitor, recovers automatically if Explorer restarts, defers politely to fullscreen apps, and guarantees work-area cleanup on exit.
+- **Shortcuts & Live Auto-Populated File Folders**: Drag and drop programs, documents, folders, or `.lnk`/`.url` shortcuts straight from Windows Explorer with real shell icons (List or Large Icons view), or link a **File Folder** directly to any directory on disk with live `ReadDirectoryChangesW` updates and optional wildcard filters.
+- **Reminders & Physical Drag-Out Floating Notes**: Stacked canary-yellow checklist cards with 3D checkboxes, inline editing (`Enter` to save, `Escape` to cancel), and pastel note colors. Drag any reminder physically out of its drawer onto the desktop to pin it above other windows (`WS_EX_TOPMOST`); drag it back onto the drawer to re-dock it anytime.
+- **Calendar Drawer**: White tear-off desk page card with clickable pop-out Month picker, cream legal-pad day planner with live red current-time marker, sunrise/moon hour shifting, and 1–7 day multi-column expansion.
+- **Address Book Drawer**: Vertical A–Z + `#` Rolodex index tab strip, live Unicode search, ruled contact list + `Add Name...`, and pop-out Business/Home Contact Cards with one-click copy and `mailto:` actions.
+- **Persistent SQLite Storage & Automatic Daily Backups**: Single local SQLite 3 database (WAL mode) with automatic rolling daily snapshots via the SQLite Online Backup API plus manual Backup Now and integrity-checked Restore from Backup.
+
+---
+
+## Technology
+
+- **C++20**, pure **Win32 API** (no GUI framework)
+- **Direct2D**, **DirectWrite**, and **WIC** with **Per-Monitor DPI v2** awareness
+- **Microsoft WIL** (Windows Implementation Library) & **SQLite 3** amalgamation
+- **CMake**, **Ninja**, and **MSVC x64** with statically linked CRT (`/MT`)
+
+---
 
 ## Building from Source
 
-1. Provision the toolchain (run once from an Administrator PowerShell prompt):
+1. Provision the toolchain on Windows 11 x64 (run once from an Administrator PowerShell prompt):
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
    ```
-2. Build Release and run unit tests:
+2. Build Release x64 and run the native C++ test suite:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Config Release -RunTests
    ```
 3. Executable output: `build\Release\SmartCenter.exe`
 
-## Development & Testing Flags
+### Development & Testing Flags
 - `--data-dir <path>`: Use an isolated data directory (protects user data and disables startup registry writes).
-- `--dev`: Development mode (allows multiple instances, blocks startup registry modifications).
-- `--no-appbar`: Skip system `SHAppBarMessage` desktop space reservation.
+- `--dev`: Development mode (allows multiple instances, blocks startup registry writes).
+- `--no-appbar`: Skip `SHAppBarMessage` desktop space reservation.
 - `--no-anim`: Instant drawer open/close for deterministic visual captures.
-- `--open-demo`: Open default drawers immediately on launch.
+- `--open-demo`: Open starter drawers immediately on launch.
 - `--exit-after-ms <ms>`: Exit cleanly after the specified duration.
