@@ -1,0 +1,8 @@
+build/
+out/
+*.pdb
+*.ilk
+*.user
+.vs/
+docs/reference/*.pdf
+test_artifacts/
