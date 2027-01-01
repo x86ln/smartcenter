@@ -217,7 +217,7 @@ void CalendarView::Paint(ID2D1RenderTarget* rt, const D2D1_RECT_F& boundsDip, UI
         float colR = daysAreaLeft + (d + 1) * dayColW - 2.0f;
 
         for (const auto& ap : appointments_) {
-            if (ap.dateIso != iso) continue;
+            if (ap.EffectiveDateIso() != iso) continue;
             int apEnd = ap.startMinutes + std::max(30, ap.durationMinutes);
             if (apEnd <= viewStartMin || ap.startMinutes >= viewEndMin) continue;
 
@@ -243,9 +243,24 @@ void CalendarView::Paint(ID2D1RenderTarget* rt, const D2D1_RECT_F& boundsDip, UI
                                   apBorder.get(), 1.0f);
                 // Crisp left accent bar
                 rt->FillRectangle(D2D1::RectF(apR.left, apR.top, apR.left + 3.0f, apR.bottom), apBorder.get());
+
+                // Crisp classic repeat-loop emblem in top-right corner for recurring events
+                if (ap.IsRecurring() && (apR.right - apR.left) > 36.0f) {
+                    float rx = apR.right - 13.0f;
+                    float ry = apR.top + 4.0f;
+                    // Top horizontal arrow ->
+                    rt->FillRectangle(D2D1::RectF(rx, ry, rx + 8.0f, ry + 1.0f), apBorder.get());
+                    rt->FillRectangle(D2D1::RectF(rx + 6.0f, ry - 1.0f, rx + 7.0f, ry + 2.0f), apBorder.get());
+                    rt->FillRectangle(D2D1::RectF(rx, ry, rx + 1.0f, ry + 3.0f), apBorder.get());
+                    // Bottom horizontal arrow <-
+                    rt->FillRectangle(D2D1::RectF(rx + 1.0f, ry + 5.0f, rx + 9.0f, ry + 6.0f), apBorder.get());
+                    rt->FillRectangle(D2D1::RectF(rx + 2.0f, ry + 4.0f, rx + 3.0f, ry + 7.0f), apBorder.get());
+                    rt->FillRectangle(D2D1::RectF(rx + 8.0f, ry + 3.0f, rx + 9.0f, ry + 6.0f), apBorder.get());
+                }
             }
             if (apTxt) {
-                D2D1_RECT_F tr = D2D1::RectF(apR.left + 6.0f, apR.top + 2.0f, apR.right - 3.0f, apR.bottom - 2.0f);
+                float rightPadTxt = ap.IsRecurring() ? 16.0f : 3.0f;
+                D2D1_RECT_F tr = D2D1::RectF(apR.left + 6.0f, apR.top + 2.0f, apR.right - rightPadTxt, apR.bottom - 2.0f);
                 rt->DrawTextW(ap.title.c_str(), static_cast<UINT32>(ap.title.size()),
                               D2DContext::Instance().FontNote(), tr, apTxt.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
@@ -435,8 +450,7 @@ void CalendarView::OnRButtonUp(float xDip, float yDip, POINT screenPt) {
     if (cmd == 8001 && hitAp) {
         OpenEditAppointment(*hitAp);
     } else if (cmd == 8002 && hitAp) {
-        app_.DB().DeleteAppointment(hitAp->id);
-        Reload();
+        ConfirmAndDeleteAppointment(*hitAp);
     } else if (cmd == 8003) {
         OpenNewAppointmentAt(slotDate, slotStartMin);
     } else if (cmd == 8004) {
@@ -478,13 +492,39 @@ void CalendarView::OpenNewAppointmentAt(const std::wstring& dateIso, int startMi
 
 void CalendarView::OpenEditAppointment(const AppointmentItem& ap) {
     AppointmentItem copy = ap;
+    if (auto master = app_.DB().GetAppointment(ap.id)) {
+        copy = *master;
+    }
     bool del = false;
     if (ShowAppointmentDialog(drawer_.Hwnd(), copy, false, del)) {
         if (del) {
-            app_.DB().DeleteAppointment(copy.id);
+            ConfirmAndDeleteAppointment(ap);
         } else {
             app_.DB().UpdateAppointment(copy);
+            Reload();
         }
+    }
+}
+
+void CalendarView::ConfirmAndDeleteAppointment(const AppointmentItem& ap) {
+    if (!ap.IsRecurring()) {
+        app_.DB().DeleteAppointment(ap.id);
+        Reload();
+        return;
+    }
+    std::wstring occDate = ap.EffectiveDateIso();
+    std::wstring msg =
+        L"This is a recurring appointment (" + FormatRecurrenceSummary(ap) + L").\n\n"
+        L"Click YES to remove ONLY this occurrence (" + occDate + L").\n"
+        L"Click NO to delete the ENTIRE recurring series.\n"
+        L"Click Cancel to keep it.";
+    int res = MessageBoxW(drawer_.Hwnd(), msg.c_str(), L"Delete Recurring Appointment",
+                          MB_ICONQUESTION | MB_YESNOCANCEL);
+    if (res == IDYES) {
+        app_.DB().AddAppointmentException(ap.id, occDate);
+        Reload();
+    } else if (res == IDNO) {
+        app_.DB().DeleteAppointment(ap.id);
         Reload();
     }
 }
@@ -514,15 +554,22 @@ void CalendarView::OpenMonthPopup(const D2D1_RECT_F& anchorCardDip) {
     int xPx = drawerWin.right + 2;
     int yPx = drawerWin.top + DipToPx(static_cast<int>(anchorCardDip.top), lastDpi_);
 
-    // Flip to left side of drawer if near right edge, and always clamp cleanly inside monitor bounds
-    MonitorInfoEx mon = FindMonitorByDevice(app_.Settings().monitorDevice);
-    if (xPx + popW > mon.bounds.right - 4) {
+    // Flip to left side of drawer if near right edge, and always clamp cleanly inside drawer's monitor bounds
+    RECT monBounds{};
+    HMONITOR hmon = MonitorFromWindow(drawer_.Hwnd(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{ sizeof(mi) };
+    if (hmon && GetMonitorInfoW(hmon, &mi)) {
+        monBounds = mi.rcMonitor;
+    } else {
+        monBounds = FindMonitorByDevice(app_.Settings().monitorDevice).bounds;
+    }
+    if (xPx + popW > monBounds.right - 4) {
         xPx = drawerWin.left - popW - 2;
     }
-    int maxX = std::max<int>(mon.bounds.left + 4, mon.bounds.right - popW - 4);
-    int maxY = std::max<int>(mon.bounds.top + 4, mon.bounds.bottom - popH - 4);
-    xPx = std::clamp<int>(xPx, mon.bounds.left + 4, maxX);
-    yPx = std::clamp<int>(yPx, mon.bounds.top + 4, maxY);
+    int maxX = std::max<int>(monBounds.left + 4, monBounds.right - popW - 4);
+    int maxY = std::max<int>(monBounds.top + 4, monBounds.bottom - popH - 4);
+    xPx = std::clamp<int>(xPx, monBounds.left + 4, maxX);
+    yPx = std::clamp<int>(yPx, monBounds.top + 4, maxY);
 
     monthPopupHwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

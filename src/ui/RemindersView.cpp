@@ -124,8 +124,10 @@ void RemindersView::Paint(ID2D1RenderTarget* rt, const D2D1_RECT_F& boundsDip, U
                                  ColorFromRgb(0x16181C));
 
                 D2D1_COLOR_F bg = ColorFromRgb(r.noteColor ? r.noteColor : 0xFFF8B0);
-                if (r.isFloating) {
-                    // Subtle dotted/muted card ghost when currently torn out onto desktop
+                if (reorderDragging_ && pressReminderId_ == r.id) {
+                    bg = AdjustBrightness(bg, -0.18f);
+                } else if (r.isFloating) {
+                    // Subtle muted card ghost when currently torn out onto desktop
                     bg = AdjustBrightness(bg, -0.14f);
                 } else if (hov) {
                     bg = AdjustBrightness(bg, 0.04f);
@@ -133,10 +135,11 @@ void RemindersView::Paint(ID2D1RenderTarget* rt, const D2D1_RECT_F& boundsDip, U
                 retro::FillSolid(rt, cardR, bg);
 
                 wil::com_ptr<ID2D1SolidColorBrush> borderB;
-                rt->CreateSolidColorBrush(ColorFromRgb(0x161616), borderB.put());
+                bool isSel = (selectedReminderId_ == r.id);
+                rt->CreateSolidColorBrush(ColorFromRgb(isSel ? 0x0A246A : 0x161616), borderB.put());
                 if (borderB) {
                     rt->DrawRectangle(D2D1::RectF(cardR.left + 0.5f, cardR.top + 0.5f, cardR.right - 0.5f, cardR.bottom - 0.5f),
-                                      borderB.get(), 1.0f);
+                                      borderB.get(), isSel ? 1.8f : 1.0f);
                 }
 
                 retro::DrawCheckbox(rt, cbR, r.completed, hov && hoveredCheckbox_);
@@ -190,6 +193,22 @@ void RemindersView::Paint(ID2D1RenderTarget* rt, const D2D1_RECT_F& boundsDip, U
             }
         }
         y += mc.height + 6.0f;
+    }
+
+    if (reorderDragging_ && reorderTargetIdx_ >= 0 && !items_.empty()) {
+        float barY = inner.top - scrollY_;
+        if (reorderTargetIdx_ < static_cast<int>(items_.size()) &&
+            reorderTargetIdx_ < static_cast<int>(layouts_.size())) {
+            barY = layouts_[static_cast<size_t>(reorderTargetIdx_)].cardRect.top - 3.0f;
+        } else if (items_.size() <= layouts_.size() && !items_.empty()) {
+            barY = layouts_[items_.size() - 1].cardRect.bottom + 3.0f;
+        }
+        retro::FillSolid(rt, D2D1::RectF(inner.left - 2.0f, barY - 1.5f, cardRight + 2.0f, barY + 1.5f),
+                         ColorFromRgb(0xF6C93E));
+        retro::FillSolid(rt, D2D1::RectF(inner.left - 2.0f, barY - 3.5f, inner.left + 3.0f, barY + 3.5f),
+                         ColorFromRgb(0xF6C93E));
+        retro::FillSolid(rt, D2D1::RectF(cardRight - 3.0f, barY - 3.5f, cardRight + 2.0f, barY + 3.5f),
+                         ColorFromRgb(0xF6C93E));
     }
 
     if (dockHighlight_) {
@@ -249,7 +268,44 @@ LRESULT CALLBACK RemindersView::InlineEditSubclassProc(
 
 void RemindersView::OnCaptureChanged() {
     pressActive_ = false;
+    reorderDragging_ = false;
+    reorderTargetIdx_ = -1;
     pressReminderId_ = 0;
+    drawer_.Invalidate();
+}
+
+void RemindersView::MoveReminderByDelta(int64_t reminderId, int delta) {
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
+        if (items_[static_cast<size_t>(i)].id == reminderId) { idx = i; break; }
+    }
+    if (idx < 0) return;
+    int target = std::clamp(idx + delta, 0, static_cast<int>(items_.size()) - 1);
+    if (target == idx) return;
+    MoveReminderToIndex(reminderId, target > idx ? target + 1 : target);
+}
+
+void RemindersView::MoveReminderToIndex(int64_t reminderId, int targetIndex) {
+    int fromIdx = -1;
+    for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
+        if (items_[static_cast<size_t>(i)].id == reminderId) { fromIdx = i; break; }
+    }
+    if (fromIdx < 0) return;
+    int n = static_cast<int>(items_.size());
+    int insertIdx = std::clamp(targetIndex, 0, n);
+    if (insertIdx == fromIdx || insertIdx == fromIdx + 1) return;
+
+    ReminderItem moved = items_[static_cast<size_t>(fromIdx)];
+    items_.erase(items_.begin() + fromIdx);
+    if (insertIdx > fromIdx) --insertIdx;
+    items_.insert(items_.begin() + insertIdx, std::move(moved));
+
+    std::vector<int64_t> orderedIds;
+    orderedIds.reserve(items_.size());
+    for (const auto& it : items_) orderedIds.push_back(it.id);
+    app_.DB().ReorderReminders(folder_.id, orderedIds);
+    selectedReminderId_ = reminderId;
+    Reload();
 }
 
 void RemindersView::OnDpiChanged(UINT dpi) {
@@ -363,6 +419,17 @@ bool RemindersView::OnKeyDown(WPARAM vk) {
             CommitEdit(true);
             return true;
         }
+        return false;
+    }
+    if (selectedReminderId_ > 0 && (GetKeyState(VK_MENU) & 0x8000) != 0) {
+        if (vk == VK_UP) {
+            MoveReminderByDelta(selectedReminderId_, -1);
+            return true;
+        }
+        if (vk == VK_DOWN) {
+            MoveReminderByDelta(selectedReminderId_, +1);
+            return true;
+        }
     }
     return false;
 }
@@ -371,13 +438,14 @@ void RemindersView::OnMouseMove(float xDip, float yDip, WPARAM keys) {
     if (pressActive_ && (keys & MK_LBUTTON) && pressReminderId_ > 0) {
         float dx = xDip - pressPtDip_.x;
         float dy = yDip - pressPtDip_.y;
-        float dist = std::sqrt(dx * dx + dy * dy);
-        // Tear-off gesture: once dragged outside the drawer width OR >= 14 DIPs horizontally/outward!
-        bool outsideDrawer = (xDip < lastBounds_.left - 6.0f || xDip > lastBounds_.right + 6.0f ||
-                              yDip < lastBounds_.top - 6.0f || yDip > lastBounds_.bottom + 6.0f);
-        if (outsideDrawer || dist >= 22.0f) {
+        // Dragging outside the drawer bounds tears the note physically out onto the desktop!
+        bool outsideHoriz = (xDip < lastBounds_.left - 8.0f || xDip > lastBounds_.right + 8.0f);
+        bool outsideVert  = (yDip < lastBounds_.top - 16.0f || yDip > lastBounds_.bottom + 16.0f);
+        if (outsideHoriz || outsideVert) {
             int64_t remId = pressReminderId_;
             pressActive_ = false;
+            reorderDragging_ = false;
+            reorderTargetIdx_ = -1;
             pressReminderId_ = 0;
             ReleaseCapture();
 
@@ -386,6 +454,26 @@ void RemindersView::OnMouseMove(float xDip, float yDip, WPARAM keys) {
             int grabX = std::clamp(DipToPx(static_cast<int>(pressPtDip_.x - pressCardRect_.left), lastDpi_), 24, DipToPx(160, lastDpi_));
             int grabY = std::clamp(DipToPx(static_cast<int>(pressPtDip_.y - pressCardRect_.top), lastDpi_), 10, DipToPx(40, lastDpi_));
             app_.TearOffReminderToDesktop(remId, cursorScreen, POINT{ grabX, grabY }, true);
+            return;
+        }
+
+        // Dragging vertically INSIDE the drawer reorders the reminder cards smoothly!
+        if (!reorderDragging_ && std::fabs(dy) >= 8.0f && std::fabs(dy) >= std::fabs(dx)) {
+            reorderDragging_ = true;
+        }
+        if (reorderDragging_) {
+            int newTarget = static_cast<int>(items_.size());
+            for (int i = 0; i < static_cast<int>(items_.size()) && i < static_cast<int>(layouts_.size()); ++i) {
+                float midY = (layouts_[static_cast<size_t>(i)].cardRect.top + layouts_[static_cast<size_t>(i)].cardRect.bottom) * 0.5f;
+                if (yDip < midY) {
+                    newTarget = i;
+                    break;
+                }
+            }
+            if (newTarget != reorderTargetIdx_) {
+                reorderTargetIdx_ = newTarget;
+                drawer_.Invalidate();
+            }
             return;
         }
     }
@@ -434,21 +522,35 @@ void RemindersView::OnLButtonDown(float xDip, float yDip, WPARAM keys) {
         return;
     }
 
-    // Begin potential tear-off drag gesture
+    // Select card & begin potential vertical reorder or horizontal tear-off gesture
+    selectedReminderId_ = cl.reminderId;
     pressActive_ = true;
+    reorderDragging_ = false;
+    reorderTargetIdx_ = -1;
     pressReminderId_ = cl.reminderId;
     pressPtDip_ = D2D1::Point2F(xDip, yDip);
     pressCardRect_ = cl.cardRect;
     SetCapture(drawer_.Hwnd());
+    drawer_.Invalidate();
 }
 
 void RemindersView::OnLButtonUp(float xDip, float yDip, WPARAM keys) {
     (void)xDip; (void)yDip; (void)keys;
     if (pressActive_) {
+        bool wasReordering = reorderDragging_;
+        int targetIdx = reorderTargetIdx_;
+        int64_t remId = pressReminderId_;
         pressActive_ = false;
+        reorderDragging_ = false;
+        reorderTargetIdx_ = -1;
         pressReminderId_ = 0;
         if (GetCapture() == drawer_.Hwnd()) {
             ReleaseCapture();
+        }
+        if (wasReordering && targetIdx >= 0 && remId > 0) {
+            MoveReminderToIndex(remId, targetIdx);
+        } else {
+            drawer_.Invalidate();
         }
     }
 }
@@ -488,7 +590,11 @@ void RemindersView::OnRButtonUp(float xDip, float yDip, POINT screenPt) {
 
     const auto& colors = GetNotePastelColors();
     HMENU colorSub = nullptr;
+    int clickedItemIdx = -1;
     if (clickedItem) {
+        for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
+            if (items_[static_cast<size_t>(i)].id == clickedItem->id) { clickedItemIdx = i; break; }
+        }
         colorSub = CreatePopupMenu();
         for (size_t i = 0; i < colors.size(); ++i) {
             AppendMenuW(colorSub, MF_STRING | (clickedItem->noteColor == colors[i].rgb ? MF_CHECKED : 0),
@@ -499,10 +605,18 @@ void RemindersView::OnRButtonUp(float xDip, float yDip, POINT screenPt) {
         AppendMenuW(menu, MF_STRING, 7003, clickedItem->isFloating ? L"Return Floating Note to Drawer" : L"Float Note on Desktop");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colorSub), L"Note Color");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        UINT upFlags = MF_STRING | (clickedItemIdx <= 0 ? MF_GRAYED : 0);
+        UINT dnFlags = MF_STRING | (clickedItemIdx < 0 || clickedItemIdx >= static_cast<int>(items_.size()) - 1 ? MF_GRAYED : 0);
+        AppendMenuW(menu, upFlags, 7007, L"Move Up\tAlt+Up");
+        AppendMenuW(menu, dnFlags, 7008, L"Move Down\tAlt+Down");
+        AppendMenuW(menu, upFlags, 7009, L"Move to Top");
+        AppendMenuW(menu, dnFlags, 7010, L"Move to Bottom");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 7004, L"Delete Reminder");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING, 7005, L"New Reminder...");
+    AppendMenuW(menu, MF_STRING, 7011, L"New Folder in This Drawer...");
     AppendMenuW(menu, MF_STRING, 7006, L"Clear Completed Reminders");
 
     app_.PushModalBlock();
@@ -537,6 +651,16 @@ void RemindersView::OnRButtonUp(float xDip, float yDip, POINT screenPt) {
             if (it.completed) toDelete.push_back(it.id);
         }
         for (int64_t id : toDelete) app_.DeleteReminderById(id);
+    } else if (cmd == 7007 && clickedItem) {
+        MoveReminderByDelta(clickedItem->id, -1);
+    } else if (cmd == 7008 && clickedItem) {
+        MoveReminderByDelta(clickedItem->id, +1);
+    } else if (cmd == 7009 && clickedItem) {
+        MoveReminderToIndex(clickedItem->id, 0);
+    } else if (cmd == 7010 && clickedItem) {
+        MoveReminderToIndex(clickedItem->id, static_cast<int>(items_.size()));
+    } else if (cmd == 7011) {
+        app_.PromptCreateFolder(drawer_.DrawerId(), false);
     } else if (clickedItem && cmd >= 7100 && cmd < 7100 + colors.size()) {
         ReminderItem updated = *clickedItem;
         updated.noteColor = colors[cmd - 7100].rgb;

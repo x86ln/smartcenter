@@ -46,6 +46,8 @@ private:
 
     void BeginEditCard(int64_t reminderId, const D2D1_RECT_F& cardRectDip, const std::wstring& initialText);
     void CommitEdit(bool save);
+    void MoveReminderByDelta(int64_t reminderId, int delta);
+    void MoveReminderToIndex(int64_t reminderId, int targetIndex);
     int HitTestCard(float xDip, float yDip, bool& outOnCheckbox) const;
     void ClampScroll();
 
@@ -62,9 +64,12 @@ private:
     int hoveredCardIdx_ = -1;
     bool hoveredCheckbox_ = false;
     bool dockHighlight_ = false;
+    int64_t selectedReminderId_ = 0;
 
-    // Tear-off drag gesture state
+    // Drag gesture state (vertical drag inside drawer = reorder; drag outside drawer = tear-off!)
     bool pressActive_ = false;
+    bool reorderDragging_ = false;
+    int reorderTargetIdx_ = -1;
     int64_t pressReminderId_ = 0;
     D2D1_POINT_2F pressPtDip_{};
     D2D1_RECT_F pressCardRect_{};

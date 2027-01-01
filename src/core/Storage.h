@@ -28,7 +28,8 @@ public:
 
     std::wstring DataDir() const { return dataDir_; }
     std::wstring DbPath() const { return dbPath_; }
-    std::wstring BackupDir() const { return backupDir_; }
+    std::wstring BackupDir() const;
+    void SetCustomBackupDir(const std::wstring& dir);
 
     // Settings
     CabinetSettings LoadSettings();
@@ -48,6 +49,7 @@ public:
     bool UpdateFolder(const FolderModel& f);
     bool DeleteFolder(int64_t folderId);
     bool ReorderFolders(int64_t drawerId, const std::vector<int64_t>& orderedIds);
+    int GetFolderItemCount(int64_t folderId);
 
     // Shortcuts
     std::vector<ShortcutItem> LoadShortcuts(int64_t folderId);
@@ -63,14 +65,17 @@ public:
     int64_t CreateReminder(const ReminderItem& item);
     bool UpdateReminder(const ReminderItem& item);
     bool DeleteReminder(int64_t reminderId);
+    bool ReorderReminders(int64_t folderId, const std::vector<int64_t>& orderedIds);
 
-    // Appointments
+    // Appointments (with recurring event expansion)
+    std::optional<AppointmentItem> GetAppointment(int64_t appointmentId);
     std::vector<AppointmentItem> LoadAppointmentsForDate(int64_t folderId, const std::wstring& dateIso);
     std::vector<AppointmentItem> LoadAppointmentsInRange(int64_t folderId, const std::wstring& startIso, const std::wstring& endIso);
     std::vector<std::wstring> LoadDatesWithAppointmentsInMonth(int64_t folderId, int year, int month);
     int64_t CreateAppointment(const AppointmentItem& item);
     bool UpdateAppointment(const AppointmentItem& item);
     bool DeleteAppointment(int64_t appointmentId);
+    bool AddAppointmentException(int64_t appointmentId, const std::wstring& exceptionDateIso);
 
     // Contacts
     std::vector<ContactItem> LoadContacts(int64_t folderId);
@@ -87,6 +92,8 @@ public:
 
 private:
     bool InitSchema();
+    bool MigrateSchema();
+    bool ColumnExists(const char* table, const char* col);
     bool SeedDefaultCabinetIfEmpty();
     bool ExecSql(const char* sql);
     std::wstring GetSettingRaw(const std::string& key, const std::wstring& defVal);
@@ -97,6 +104,7 @@ private:
     std::wstring dataDir_;
     std::wstring dbPath_;
     std::wstring backupDir_;
+    std::wstring customBackupDir_;
 };
 
 } // namespace sc

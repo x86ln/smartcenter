@@ -45,13 +45,24 @@ public:
     bool IsFullScreenActive() const { return fullScreenActive_; }
 
 private:
+    struct SpanHelperBar {
+        HWND hwnd = nullptr;
+        RECT reservedRect{};
+    };
+
+    void ClearSpanHelpers();
+    void ApplySpanHelperReservations(const std::vector<MonitorInfoEx>& extraMonitors,
+                                     DockEdge edge, int barHeightPx);
+
     HWND hwnd_ = nullptr;
     bool registered_ = false;
     bool disableReservation_ = false;
     bool fullScreenActive_ = false;
     DockEdge edge_ = DockEdge::Top;
     RECT currentRect_{};
+    RECT reservedPrimaryRect_{};
     RECT monitorBounds_{};
+    std::vector<SpanHelperBar> spanHelpers_;
 };
 
 } // namespace sc

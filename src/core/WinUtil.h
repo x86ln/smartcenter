@@ -60,11 +60,14 @@ bool SetStartupWithWindowsEnabled(bool enabled, bool devModeGuard);
 // Date/time helpers
 std::wstring TodayIsoDate();
 std::wstring OffsetIsoDate(const std::wstring& isoDate, int deltaDays);
+int64_t DaysBetweenIsoDates(const std::wstring& fromIso, const std::wstring& toIso);
 bool ParseIsoDate(const std::wstring& isoDate, int& year, int& month, int& day);
 std::wstring FormatIsoDate(int year, int month, int day);
 int DayOfWeekForDate(int year, int month, int day); // 0=Sun..6=Sat
 int DaysInMonth(int year, int month);
 std::wstring ShortWeekdayName(int dow);
+std::wstring FullWeekdayName(int dow);
+std::wstring OrdinalNthName(int nth); // 1="1st", 2="2nd", 3="3rd", 4="4th", -1="Last"
 std::wstring ShortMonthName(int month);
 std::wstring FullMonthName(int month);
 std::wstring CurrentTimestampIso();

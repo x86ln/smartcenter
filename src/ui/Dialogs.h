@@ -7,9 +7,16 @@
 
 namespace sc {
 
-bool ShowCabinetPropertiesDialog(HWND owner, CabinetSettings& settings, bool devMode);
-bool ShowDrawerDialog(HWND owner, DrawerModel& drawer, bool isNew);
-bool ShowFolderDialog(HWND owner, FolderModel& folder, bool isNew, bool forceFileFolder);
+struct StarterFolderChoice {
+    bool createFolder = true;
+    FolderType folderType = FolderType::Shortcuts;
+    std::wstring folderName;
+    std::wstring directoryPath;
+};
+
+bool ShowCabinetPropertiesDialog(HWND owner, CabinetSettings& settings, bool devMode, const std::wstring& effectiveBackupDir);
+bool ShowDrawerDialog(HWND owner, DrawerModel& drawer, bool isNew, StarterFolderChoice* starterChoice = nullptr);
+bool ShowFolderDialog(HWND owner, FolderModel& folder, bool isNew, bool forceFileFolder, bool allowTypeChange = false);
 bool ShowShortcutDialog(HWND owner, ShortcutItem& item, bool isNew);
 bool ShowAppointmentDialog(HWND owner, AppointmentItem& appt, bool isNew, bool& outDelete);
 bool ShowContactDialog(HWND owner, ContactItem& contact, bool isNew, bool& outDelete);

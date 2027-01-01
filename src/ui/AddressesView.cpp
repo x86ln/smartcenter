@@ -431,17 +431,24 @@ void AddressesView::OpenContactCard(const ContactItem& c, float rowTopDip) {
     int cardH = DipToPx(172, lastDpi_);
 
     // Classic SmartCenter pops the card to the LEFT of the Addresses drawer (explore.pdf p. 6-8!),
-    // flipping right if too close to the left screen edge.
-    MonitorInfoEx mon = FindMonitorByDevice(app_.Settings().monitorDevice);
+    // flipping right if too close to the left screen edge of the drawer's active monitor.
+    RECT monBounds{};
+    HMONITOR hmon = MonitorFromWindow(drawer_.Hwnd(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{ sizeof(mi) };
+    if (hmon && GetMonitorInfoW(hmon, &mi)) {
+        monBounds = mi.rcMonitor;
+    } else {
+        monBounds = FindMonitorByDevice(app_.Settings().monitorDevice).bounds;
+    }
     int xPx = drawerWin.left - cardW - 2;
-    if (xPx < mon.bounds.left + 4) {
+    if (xPx < monBounds.left + 4) {
         xPx = drawerWin.right + 2;
     }
-    int maxX = std::max<int>(mon.bounds.left + 4, mon.bounds.right - cardW - 4);
-    int maxY = std::max<int>(mon.bounds.top + 4, mon.bounds.bottom - cardH - 4);
-    xPx = std::clamp<int>(xPx, mon.bounds.left + 4, maxX);
+    int maxX = std::max<int>(monBounds.left + 4, monBounds.right - cardW - 4);
+    int maxY = std::max<int>(monBounds.top + 4, monBounds.bottom - cardH - 4);
+    xPx = std::clamp<int>(xPx, monBounds.left + 4, maxX);
     int yPx = drawerWin.top + DipToPx(static_cast<int>(rowTopDip), lastDpi_);
-    yPx = std::clamp<int>(yPx, mon.bounds.top + 4, maxY);
+    yPx = std::clamp<int>(yPx, monBounds.top + 4, maxY);
 
     cardPopupHwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

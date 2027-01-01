@@ -34,6 +34,145 @@ FolderType FolderTypeFromString(const std::wstring& s) {
     return FolderType::Shortcuts;
 }
 
+std::wstring RecurrenceTypeToString(RecurrenceType t) {
+    switch (t) {
+    case RecurrenceType::None:       return L"none";
+    case RecurrenceType::Daily:      return L"daily";
+    case RecurrenceType::Weekly:     return L"weekly";
+    case RecurrenceType::Weekdays:   return L"weekdays";
+    case RecurrenceType::MonthlyDay: return L"monthly_day";
+    case RecurrenceType::MonthlyNth: return L"monthly_nth";
+    case RecurrenceType::Annually:   return L"annually";
+    }
+    return L"none";
+}
+
+RecurrenceType RecurrenceTypeFromString(const std::wstring& s) {
+    if (s == L"daily")       return RecurrenceType::Daily;
+    if (s == L"weekly")      return RecurrenceType::Weekly;
+    if (s == L"weekdays")    return RecurrenceType::Weekdays;
+    if (s == L"monthly_day") return RecurrenceType::MonthlyDay;
+    if (s == L"monthly_nth") return RecurrenceType::MonthlyNth;
+    if (s == L"annually")    return RecurrenceType::Annually;
+    return RecurrenceType::None;
+}
+
+static bool IsDateInExceptions(const std::wstring& exceptions, const std::wstring& targetIso) {
+    if (exceptions.empty() || targetIso.empty()) return false;
+    size_t pos = 0;
+    while (pos < exceptions.size()) {
+        size_t comma = exceptions.find(L',', pos);
+        std::wstring token = (comma == std::wstring::npos)
+            ? exceptions.substr(pos)
+            : exceptions.substr(pos, comma - pos);
+        if (token == targetIso) return true;
+        if (comma == std::wstring::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+
+bool AppointmentOccursOnDate(const AppointmentItem& ap, const std::wstring& targetIso) {
+    int sy = 0, sm = 0, sd = 0;
+    int ty = 0, tm = 0, td = 0;
+    if (!ParseIsoDate(ap.dateIso, sy, sm, sd) || !ParseIsoDate(targetIso, ty, tm, td)) {
+        return false;
+    }
+    if (targetIso < ap.dateIso) return false;
+    if (!ap.recurUntil.empty() && targetIso > ap.recurUntil) return false;
+    if (IsDateInExceptions(ap.recurExceptions, targetIso)) return false;
+
+    int interval = std::max(1, ap.recurInterval);
+    int64_t deltaDays = DaysBetweenIsoDates(ap.dateIso, targetIso);
+    if (deltaDays < 0) return false;
+
+    switch (ap.recurType) {
+    case RecurrenceType::None:
+        return deltaDays == 0;
+    case RecurrenceType::Daily:
+        return (deltaDays % interval) == 0;
+    case RecurrenceType::Weekly:
+        return (deltaDays % (static_cast<int64_t>(interval) * 7)) == 0;
+    case RecurrenceType::Weekdays: {
+        int dow = DayOfWeekForDate(ty, tm, td);
+        return dow >= 1 && dow <= 5;
+    }
+    case RecurrenceType::MonthlyDay: {
+        int monthsDiff = (ty - sy) * 12 + (tm - sm);
+        if (monthsDiff < 0 || (monthsDiff % interval) != 0) return false;
+        int expectedDay = std::min(sd, DaysInMonth(ty, tm));
+        return td == expectedDay;
+    }
+    case RecurrenceType::MonthlyNth: {
+        int monthsDiff = (ty - sy) * 12 + (tm - sm);
+        if (monthsDiff < 0 || (monthsDiff % interval) != 0) return false;
+        int wd = (ap.recurWeekday >= 0 && ap.recurWeekday <= 6)
+            ? ap.recurWeekday
+            : DayOfWeekForDate(sy, sm, sd);
+        int nth = ap.recurNth;
+        if (nth == 0) {
+            nth = ((sd - 1) / 7) + 1;
+            if (nth > 4) nth = -1;
+        }
+        int dim = DaysInMonth(ty, tm);
+        if (nth > 0) {
+            int firstDow = DayOfWeekForDate(ty, tm, 1);
+            int firstMatch = 1 + ((wd - firstDow + 7) % 7);
+            int expectedDay = firstMatch + (nth - 1) * 7;
+            return expectedDay <= dim && td == expectedDay;
+        } else {
+            int lastDow = DayOfWeekForDate(ty, tm, dim);
+            int expectedDay = dim - ((lastDow - wd + 7) % 7);
+            return td == expectedDay;
+        }
+    }
+    case RecurrenceType::Annually: {
+        int yearsDiff = ty - sy;
+        if (yearsDiff < 0 || (yearsDiff % interval) != 0) return false;
+        if (tm != sm) return false;
+        int expectedDay = std::min(sd, DaysInMonth(ty, tm));
+        return td == expectedDay;
+    }
+    }
+    return false;
+}
+
+std::wstring FormatRecurrenceSummary(const AppointmentItem& ap) {
+    int y = 0, m = 0, d = 0;
+    if (!ParseIsoDate(ap.dateIso, y, m, d)) return L"Does not repeat";
+    int dow = (ap.recurWeekday >= 0 && ap.recurWeekday <= 6) ? ap.recurWeekday : DayOfWeekForDate(y, m, d);
+    int interval = std::max(1, ap.recurInterval);
+
+    switch (ap.recurType) {
+    case RecurrenceType::None:
+        return L"Does not repeat";
+    case RecurrenceType::Daily:
+        return (interval == 1) ? L"Daily" : (L"Every " + std::to_wstring(interval) + L" days");
+    case RecurrenceType::Weekly:
+        return (interval == 1)
+            ? (L"Weekly on " + FullWeekdayName(dow) + L"s")
+            : (L"Every " + std::to_wstring(interval) + L" weeks on " + FullWeekdayName(dow));
+    case RecurrenceType::Weekdays:
+        return L"Every weekday (Mon-Fri)";
+    case RecurrenceType::MonthlyDay:
+        return (interval == 1)
+            ? (L"Monthly on day " + std::to_wstring(d))
+            : (L"Every " + std::to_wstring(interval) + L" months on day " + std::to_wstring(d));
+    case RecurrenceType::MonthlyNth: {
+        int nth = ap.recurNth != 0 ? ap.recurNth : (((d - 1) / 7) + 1);
+        if (nth > 4) nth = -1;
+        return (interval == 1)
+            ? (L"Monthly on " + OrdinalNthName(nth) + L" " + FullWeekdayName(dow))
+            : (L"Every " + std::to_wstring(interval) + L" months on " + OrdinalNthName(nth) + L" " + FullWeekdayName(dow));
+    }
+    case RecurrenceType::Annually:
+        return (interval == 1)
+            ? (L"Annually on " + ShortMonthName(m) + L" " + std::to_wstring(d))
+            : (L"Every " + std::to_wstring(interval) + L" years on " + ShortMonthName(m) + L" " + std::to_wstring(d));
+    }
+    return L"Does not repeat";
+}
+
 std::string WideToUtf8(const std::wstring& wstr) {
     if (wstr.empty()) return {};
     int len = WideCharToMultiByte(CP_UTF8, 0, wstr.data(), static_cast<int>(wstr.size()), nullptr, 0, nullptr, nullptr);
@@ -362,6 +501,13 @@ std::wstring OffsetIsoDate(const std::wstring& isoDate, int deltaDays) {
     return FormatIsoDate(y, m, d);
 }
 
+int64_t DaysBetweenIsoDates(const std::wstring& fromIso, const std::wstring& toIso) {
+    int y1 = 0, m1 = 0, d1 = 0, y2 = 0, m2 = 0, d2 = 0;
+    if (!ParseIsoDate(fromIso, y1, m1, d1) || !ParseIsoDate(toIso, y2, m2, d2)) return 0;
+    return DaysFromCivil(y2, static_cast<unsigned>(m2), static_cast<unsigned>(d2)) -
+           DaysFromCivil(y1, static_cast<unsigned>(m1), static_cast<unsigned>(d1));
+}
+
 int DayOfWeekForDate(int year, int month, int day) {
     int64_t z = DaysFromCivil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
     // 1970-01-01 (z=0) was Thursday (4)
@@ -382,6 +528,21 @@ int DaysInMonth(int year, int month) {
 std::wstring ShortWeekdayName(int dow) {
     static const wchar_t* kNames[7] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
     return (dow >= 0 && dow < 7) ? kNames[dow] : L"";
+}
+
+std::wstring FullWeekdayName(int dow) {
+    static const wchar_t* kNames[7] = {L"Sunday", L"Monday", L"Tuesday", L"Wednesday", L"Thursday", L"Friday", L"Saturday"};
+    return (dow >= 0 && dow < 7) ? kNames[dow] : L"";
+}
+
+std::wstring OrdinalNthName(int nth) {
+    switch (nth) {
+    case 1:  return L"1st";
+    case 2:  return L"2nd";
+    case 3:  return L"3rd";
+    case 4:  return L"4th";
+    default: return L"Last";
+    }
 }
 
 std::wstring ShortMonthName(int month) {

@@ -102,7 +102,20 @@ bool Storage::Open(const std::wstring& dataDir) {
         return false;
     }
     SeedDefaultCabinetIfEmpty();
+    customBackupDir_ = GetSettingRaw("custom_backup_dir", L"");
     return true;
+}
+
+std::wstring Storage::BackupDir() const {
+    return customBackupDir_.empty() ? backupDir_ : customBackupDir_;
+}
+
+void Storage::SetCustomBackupDir(const std::wstring& dir) {
+    customBackupDir_ = dir;
+    if (!customBackupDir_.empty()) {
+        std::error_code ec;
+        fs::create_directories(customBackupDir_, ec);
+    }
 }
 
 void Storage::Close() {
@@ -118,6 +131,46 @@ bool Storage::ExecSql(const char* sql) {
     int rc = sqlite3_exec(db_, sql, nullptr, nullptr, &err);
     if (err) sqlite3_free(err);
     return rc == SQLITE_OK;
+}
+
+bool Storage::ColumnExists(const char* table, const char* col) {
+    if (!db_) return false;
+    std::string sql = std::string("PRAGMA table_info(") + table + ");";
+    StmtGuard st;
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &st.stmt, nullptr) != SQLITE_OK) return false;
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        const unsigned char* name = sqlite3_column_text(st.stmt, 1);
+        if (name && _stricmp(reinterpret_cast<const char*>(name), col) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Storage::MigrateSchema() {
+    // Non-destructive v1 -> v2 upgrade preserving all existing user data!
+    if (!ColumnExists("drawers", "full_height")) {
+        ExecSql("ALTER TABLE drawers ADD COLUMN full_height INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!ColumnExists("appointments", "recur_type")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_type TEXT NOT NULL DEFAULT 'none';");
+    }
+    if (!ColumnExists("appointments", "recur_interval")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_interval INTEGER NOT NULL DEFAULT 1;");
+    }
+    if (!ColumnExists("appointments", "recur_nth")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_nth INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!ColumnExists("appointments", "recur_weekday")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_weekday INTEGER NOT NULL DEFAULT -1;");
+    }
+    if (!ColumnExists("appointments", "recur_until")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_until TEXT NOT NULL DEFAULT '';");
+    }
+    if (!ColumnExists("appointments", "recur_exceptions")) {
+        ExecSql("ALTER TABLE appointments ADD COLUMN recur_exceptions TEXT NOT NULL DEFAULT '';");
+    }
+    return ExecSql("PRAGMA user_version = 2;");
 }
 
 bool Storage::InitSchema() {
@@ -212,7 +265,8 @@ CREATE TABLE IF NOT EXISTS contacts (
 
 PRAGMA user_version = 1;
 )SQL";
-    return ExecSql(schema);
+    if (!ExecSql(schema)) return false;
+    return MigrateSchema();
 }
 
 bool Storage::SeedDefaultCabinetIfEmpty() {
@@ -514,9 +568,11 @@ CabinetSettings Storage::LoadSettings() {
     s.singleClickLaunch = ParseBoolSafe(GetSettingRaw("single_click_launch", L"0"), false);
     s.startWithWindows = ParseBoolSafe(GetSettingRaw("start_with_windows", L"0"), false);
     s.autoBackup = ParseBoolSafe(GetSettingRaw("auto_backup", L"1"), true);
+    s.defaultFullHeight = ParseBoolSafe(GetSettingRaw("default_full_height", L"0"), false);
     s.drawerWidthDip = std::clamp(ParseIntSafe(GetSettingRaw("drawer_width_dip", L"180"), 180), 120, 260);
-    s.defaultDrawerHeightDip = std::clamp(ParseIntSafe(GetSettingRaw("default_drawer_height_dip", L"360"), 360), 200, 720);
+    s.defaultDrawerHeightDip = std::clamp(ParseIntSafe(GetSettingRaw("default_drawer_height_dip", L"360"), 360), 200, 1200);
     s.backupRetentionDays = std::clamp(ParseIntSafe(GetSettingRaw("backup_retention", L"14"), 14), 3, 60);
+    s.customBackupDir = GetSettingRaw("custom_backup_dir", L"");
     return s;
 }
 
@@ -534,9 +590,12 @@ bool Storage::SaveSettings(const CabinetSettings& s) {
     ok &= SetSettingRaw("single_click_launch", s.singleClickLaunch ? L"1" : L"0");
     ok &= SetSettingRaw("start_with_windows", s.startWithWindows ? L"1" : L"0");
     ok &= SetSettingRaw("auto_backup", s.autoBackup ? L"1" : L"0");
+    ok &= SetSettingRaw("default_full_height", s.defaultFullHeight ? L"1" : L"0");
     ok &= SetSettingRaw("drawer_width_dip", std::to_wstring(s.drawerWidthDip));
     ok &= SetSettingRaw("default_drawer_height_dip", std::to_wstring(s.defaultDrawerHeightDip));
     ok &= SetSettingRaw("backup_retention", std::to_wstring(s.backupRetentionDays));
+    ok &= SetSettingRaw("custom_backup_dir", s.customBackupDir);
+    SetCustomBackupDir(s.customBackupDir);
     return ok && tx.Commit();
 }
 
@@ -544,7 +603,7 @@ std::vector<DrawerModel> Storage::LoadDrawers() {
     std::vector<DrawerModel> out;
     if (!db_) return out;
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "SELECT id, name, icon_id, color_override, sort_order, is_open, width_dip, height_dip, active_folder_id FROM drawers ORDER BY sort_order ASC, id ASC;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_, "SELECT id, name, icon_id, color_override, sort_order, is_open, width_dip, height_dip, active_folder_id, full_height FROM drawers ORDER BY sort_order ASC, id ASC;", -1, &st.stmt, nullptr) != SQLITE_OK) {
         return out;
     }
     while (sqlite3_step(st.stmt) == SQLITE_ROW) {
@@ -558,6 +617,7 @@ std::vector<DrawerModel> Storage::LoadDrawers() {
         d.widthDip = sqlite3_column_int(st.stmt, 6);
         d.heightDip = sqlite3_column_int(st.stmt, 7);
         d.activeFolderId = sqlite3_column_int64(st.stmt, 8);
+        d.fullHeight = sqlite3_column_int(st.stmt, 9) != 0;
         out.push_back(std::move(d));
     }
     return out;
@@ -566,7 +626,7 @@ std::vector<DrawerModel> Storage::LoadDrawers() {
 int64_t Storage::CreateDrawer(const DrawerModel& d) {
     if (!db_) return 0;
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "INSERT INTO drawers(name, icon_id, color_override, sort_order, is_open, width_dip, height_dip, active_folder_id) VALUES(?,?,?,?,?,?,?,?);", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_, "INSERT INTO drawers(name, icon_id, color_override, sort_order, is_open, width_dip, height_dip, active_folder_id, full_height) VALUES(?,?,?,?,?,?,?,?,?);", -1, &st.stmt, nullptr) != SQLITE_OK) {
         return 0;
     }
     BindWStr(st.stmt, 1, d.name);
@@ -577,6 +637,7 @@ int64_t Storage::CreateDrawer(const DrawerModel& d) {
     sqlite3_bind_int(st.stmt, 6, d.widthDip);
     sqlite3_bind_int(st.stmt, 7, d.heightDip);
     sqlite3_bind_int64(st.stmt, 8, d.activeFolderId);
+    sqlite3_bind_int(st.stmt, 9, d.fullHeight ? 1 : 0);
     if (sqlite3_step(st.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(db_);
 }
@@ -584,7 +645,7 @@ int64_t Storage::CreateDrawer(const DrawerModel& d) {
 bool Storage::UpdateDrawer(const DrawerModel& d) {
     if (!db_) return false;
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "UPDATE drawers SET name=?, icon_id=?, color_override=?, sort_order=?, is_open=?, width_dip=?, height_dip=?, active_folder_id=? WHERE id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_, "UPDATE drawers SET name=?, icon_id=?, color_override=?, sort_order=?, is_open=?, width_dip=?, height_dip=?, active_folder_id=?, full_height=? WHERE id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
         return false;
     }
     BindWStr(st.stmt, 1, d.name);
@@ -595,7 +656,8 @@ bool Storage::UpdateDrawer(const DrawerModel& d) {
     sqlite3_bind_int(st.stmt, 6, d.widthDip);
     sqlite3_bind_int(st.stmt, 7, d.heightDip);
     sqlite3_bind_int64(st.stmt, 8, d.activeFolderId);
-    sqlite3_bind_int64(st.stmt, 9, d.id);
+    sqlite3_bind_int(st.stmt, 9, d.fullHeight ? 1 : 0);
+    sqlite3_bind_int64(st.stmt, 10, d.id);
     return sqlite3_step(st.stmt) == SQLITE_DONE;
 }
 
@@ -739,6 +801,27 @@ bool Storage::ReorderFolders(int64_t drawerId, const std::vector<int64_t>& order
         if (sqlite3_step(st.stmt) != SQLITE_DONE) return false;
     }
     return tx.Commit();
+}
+
+int Storage::GetFolderItemCount(int64_t folderId) {
+    if (!db_) return 0;
+    int total = 0;
+    const char* queries[] = {
+        "SELECT COUNT(*) FROM shortcut_items WHERE folder_id=?;",
+        "SELECT COUNT(*) FROM reminders WHERE folder_id=?;",
+        "SELECT COUNT(*) FROM appointments WHERE folder_id=?;",
+        "SELECT COUNT(*) FROM contacts WHERE folder_id=?;",
+    };
+    for (const char* q : queries) {
+        StmtGuard st;
+        if (sqlite3_prepare_v2(db_, q, -1, &st.stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(st.stmt, 1, folderId);
+            if (sqlite3_step(st.stmt) == SQLITE_ROW) {
+                total += sqlite3_column_int(st.stmt, 0);
+            }
+        }
+    }
+    return total;
 }
 
 std::vector<ShortcutItem> Storage::LoadShortcuts(int64_t folderId) {
@@ -936,6 +1019,56 @@ bool Storage::DeleteReminder(int64_t reminderId) {
     return sqlite3_step(st.stmt) == SQLITE_DONE;
 }
 
+bool Storage::ReorderReminders(int64_t folderId, const std::vector<int64_t>& orderedIds) {
+    if (!db_) return false;
+    TransactionGuard tx(db_);
+    if (!tx.active) return false;
+    StmtGuard st;
+    if (sqlite3_prepare_v2(db_, "UPDATE reminders SET sort_order=? WHERE id=? AND folder_id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    for (size_t i = 0; i < orderedIds.size(); ++i) {
+        sqlite3_reset(st.stmt);
+        sqlite3_bind_int(st.stmt, 1, static_cast<int>(i));
+        sqlite3_bind_int64(st.stmt, 2, orderedIds[i]);
+        sqlite3_bind_int64(st.stmt, 3, folderId);
+        if (sqlite3_step(st.stmt) != SQLITE_DONE) return false;
+    }
+    return tx.Commit();
+}
+
+static AppointmentItem ReadAppointmentRow(sqlite3_stmt* stmt) {
+    AppointmentItem a;
+    a.id = sqlite3_column_int64(stmt, 0);
+    a.folderId = sqlite3_column_int64(stmt, 1);
+    a.dateIso = ColWStr(stmt, 2);
+    a.startMinutes = sqlite3_column_int(stmt, 3);
+    a.durationMinutes = sqlite3_column_int(stmt, 4);
+    a.title = ColWStr(stmt, 5);
+    a.notes = ColWStr(stmt, 6);
+    a.color = static_cast<uint32_t>(sqlite3_column_int64(stmt, 7));
+    a.recurType = RecurrenceTypeFromString(ColWStr(stmt, 8));
+    a.recurInterval = std::max(1, sqlite3_column_int(stmt, 9));
+    a.recurNth = sqlite3_column_int(stmt, 10);
+    a.recurWeekday = sqlite3_column_int(stmt, 11);
+    a.recurUntil = ColWStr(stmt, 12);
+    a.recurExceptions = ColWStr(stmt, 13);
+    return a;
+}
+
+std::optional<AppointmentItem> Storage::GetAppointment(int64_t appointmentId) {
+    if (!db_) return std::nullopt;
+    StmtGuard st;
+    if (sqlite3_prepare_v2(db_, "SELECT id, folder_id, date_iso, start_minutes, duration_minutes, title, notes, color, recur_type, recur_interval, recur_nth, recur_weekday, recur_until, recur_exceptions FROM appointments WHERE id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(st.stmt, 1, appointmentId);
+    if (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        return ReadAppointmentRow(st.stmt);
+    }
+    return std::nullopt;
+}
+
 std::vector<AppointmentItem> Storage::LoadAppointmentsForDate(int64_t folderId, const std::wstring& dateIso) {
     return LoadAppointmentsInRange(folderId, dateIso, dateIso);
 }
@@ -943,25 +1076,56 @@ std::vector<AppointmentItem> Storage::LoadAppointmentsForDate(int64_t folderId, 
 std::vector<AppointmentItem> Storage::LoadAppointmentsInRange(int64_t folderId, const std::wstring& startIso, const std::wstring& endIso) {
     std::vector<AppointmentItem> out;
     if (!db_) return out;
+
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "SELECT id, folder_id, date_iso, start_minutes, duration_minutes, title, notes, color FROM appointments WHERE folder_id=? AND date_iso>=? AND date_iso<=? ORDER BY date_iso ASC, start_minutes ASC, id ASC;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    const char* sql =
+        "SELECT id, folder_id, date_iso, start_minutes, duration_minutes, title, notes, color, "
+        "recur_type, recur_interval, recur_nth, recur_weekday, recur_until, recur_exceptions "
+        "FROM appointments WHERE folder_id=? AND ("
+        "(recur_type='none' AND date_iso>=? AND date_iso<=?) OR "
+        "(recur_type!='none' AND date_iso<=? AND (recur_until='' OR recur_until>=?))"
+        ");";
+    if (sqlite3_prepare_v2(db_, sql, -1, &st.stmt, nullptr) != SQLITE_OK) {
         return out;
     }
     sqlite3_bind_int64(st.stmt, 1, folderId);
     BindWStr(st.stmt, 2, startIso);
     BindWStr(st.stmt, 3, endIso);
+    BindWStr(st.stmt, 4, endIso);
+    BindWStr(st.stmt, 5, startIso);
+
+    std::vector<AppointmentItem> candidates;
     while (sqlite3_step(st.stmt) == SQLITE_ROW) {
-        AppointmentItem a;
-        a.id = sqlite3_column_int64(st.stmt, 0);
-        a.folderId = sqlite3_column_int64(st.stmt, 1);
-        a.dateIso = ColWStr(st.stmt, 2);
-        a.startMinutes = sqlite3_column_int(st.stmt, 3);
-        a.durationMinutes = sqlite3_column_int(st.stmt, 4);
-        a.title = ColWStr(st.stmt, 5);
-        a.notes = ColWStr(st.stmt, 6);
-        a.color = static_cast<uint32_t>(sqlite3_column_int64(st.stmt, 7));
-        out.push_back(std::move(a));
+        candidates.push_back(ReadAppointmentRow(st.stmt));
     }
+
+    int64_t spanDays = DaysBetweenIsoDates(startIso, endIso);
+    if (spanDays < 0 || spanDays > 400) spanDays = 0;
+
+    for (const auto& ap : candidates) {
+        if (!ap.IsRecurring()) {
+            AppointmentItem copy = ap;
+            copy.occurrenceDateIso = ap.dateIso;
+            out.push_back(std::move(copy));
+        } else {
+            for (int64_t d = 0; d <= spanDays; ++d) {
+                std::wstring dayIso = OffsetIsoDate(startIso, static_cast<int>(d));
+                if (AppointmentOccursOnDate(ap, dayIso)) {
+                    AppointmentItem occ = ap;
+                    occ.occurrenceDateIso = dayIso;
+                    out.push_back(std::move(occ));
+                }
+            }
+        }
+    }
+
+    std::sort(out.begin(), out.end(), [](const AppointmentItem& a, const AppointmentItem& b) {
+        const auto& da = a.EffectiveDateIso();
+        const auto& db = b.EffectiveDateIso();
+        if (da != db) return da < db;
+        if (a.startMinutes != b.startMinutes) return a.startMinutes < b.startMinutes;
+        return a.id < b.id;
+    });
     return out;
 }
 
@@ -970,15 +1134,12 @@ std::vector<std::wstring> Storage::LoadDatesWithAppointmentsInMonth(int64_t fold
     if (!db_) return out;
     std::wstring startIso = FormatIsoDate(year, month, 1);
     std::wstring endIso = FormatIsoDate(year, month, DaysInMonth(year, month));
-    StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "SELECT DISTINCT date_iso FROM appointments WHERE folder_id=? AND date_iso>=? AND date_iso<=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
-        return out;
-    }
-    sqlite3_bind_int64(st.stmt, 1, folderId);
-    BindWStr(st.stmt, 2, startIso);
-    BindWStr(st.stmt, 3, endIso);
-    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
-        out.push_back(ColWStr(st.stmt, 0));
+    auto expanded = LoadAppointmentsInRange(folderId, startIso, endIso);
+    for (const auto& ap : expanded) {
+        const auto& d = ap.EffectiveDateIso();
+        if (out.empty() || out.back() != d) {
+            out.push_back(d);
+        }
     }
     return out;
 }
@@ -986,7 +1147,7 @@ std::vector<std::wstring> Storage::LoadDatesWithAppointmentsInMonth(int64_t fold
 int64_t Storage::CreateAppointment(const AppointmentItem& item) {
     if (!db_) return 0;
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "INSERT INTO appointments(folder_id, date_iso, start_minutes, duration_minutes, title, notes, color) VALUES(?,?,?,?,?,?,?);", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_, "INSERT INTO appointments(folder_id, date_iso, start_minutes, duration_minutes, title, notes, color, recur_type, recur_interval, recur_nth, recur_weekday, recur_until, recur_exceptions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?);", -1, &st.stmt, nullptr) != SQLITE_OK) {
         return 0;
     }
     sqlite3_bind_int64(st.stmt, 1, item.folderId);
@@ -996,6 +1157,12 @@ int64_t Storage::CreateAppointment(const AppointmentItem& item) {
     BindWStr(st.stmt, 5, item.title);
     BindWStr(st.stmt, 6, item.notes);
     sqlite3_bind_int64(st.stmt, 7, item.color);
+    BindWStr(st.stmt, 8, RecurrenceTypeToString(item.recurType));
+    sqlite3_bind_int(st.stmt, 9, std::max(1, item.recurInterval));
+    sqlite3_bind_int(st.stmt, 10, item.recurNth);
+    sqlite3_bind_int(st.stmt, 11, item.recurWeekday);
+    BindWStr(st.stmt, 12, item.recurUntil);
+    BindWStr(st.stmt, 13, item.recurExceptions);
     if (sqlite3_step(st.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(db_);
 }
@@ -1003,7 +1170,7 @@ int64_t Storage::CreateAppointment(const AppointmentItem& item) {
 bool Storage::UpdateAppointment(const AppointmentItem& item) {
     if (!db_) return false;
     StmtGuard st;
-    if (sqlite3_prepare_v2(db_, "UPDATE appointments SET folder_id=?, date_iso=?, start_minutes=?, duration_minutes=?, title=?, notes=?, color=? WHERE id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_, "UPDATE appointments SET folder_id=?, date_iso=?, start_minutes=?, duration_minutes=?, title=?, notes=?, color=?, recur_type=?, recur_interval=?, recur_nth=?, recur_weekday=?, recur_until=?, recur_exceptions=? WHERE id=?;", -1, &st.stmt, nullptr) != SQLITE_OK) {
         return false;
     }
     sqlite3_bind_int64(st.stmt, 1, item.folderId);
@@ -1013,8 +1180,26 @@ bool Storage::UpdateAppointment(const AppointmentItem& item) {
     BindWStr(st.stmt, 5, item.title);
     BindWStr(st.stmt, 6, item.notes);
     sqlite3_bind_int64(st.stmt, 7, item.color);
-    sqlite3_bind_int64(st.stmt, 8, item.id);
+    BindWStr(st.stmt, 8, RecurrenceTypeToString(item.recurType));
+    sqlite3_bind_int(st.stmt, 9, std::max(1, item.recurInterval));
+    sqlite3_bind_int(st.stmt, 10, item.recurNth);
+    sqlite3_bind_int(st.stmt, 11, item.recurWeekday);
+    BindWStr(st.stmt, 12, item.recurUntil);
+    BindWStr(st.stmt, 13, item.recurExceptions);
+    sqlite3_bind_int64(st.stmt, 14, item.id);
     return sqlite3_step(st.stmt) == SQLITE_DONE;
+}
+
+bool Storage::AddAppointmentException(int64_t appointmentId, const std::wstring& exceptionDateIso) {
+    auto opt = GetAppointment(appointmentId);
+    if (!opt || exceptionDateIso.empty()) return false;
+    AppointmentItem ap = *opt;
+    if (!ap.recurExceptions.empty()) {
+        if (ap.recurExceptions.find(exceptionDateIso) != std::wstring::npos) return true;
+        ap.recurExceptions += L",";
+    }
+    ap.recurExceptions += exceptionDateIso;
+    return UpdateAppointment(ap);
 }
 
 bool Storage::DeleteAppointment(int64_t appointmentId) {
@@ -1124,15 +1309,16 @@ bool Storage::DeleteContact(int64_t contactId) {
 
 bool Storage::CreateBackupNow(std::wstring* outBackupPath) {
     if (!db_) return false;
+    std::wstring targetDir = BackupDir();
     std::error_code ec;
-    fs::create_directories(backupDir_, ec);
+    fs::create_directories(targetDir, ec);
 
     SYSTEMTIME st{};
     GetLocalTime(&st);
     wchar_t name[128]{};
     swprintf_s(name, L"smartcenter_%04d-%02d-%02d_%02d%02d%02d_%03d.db",
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-    std::wstring destPath = (fs::path(backupDir_) / name).wstring();
+    std::wstring destPath = (fs::path(targetDir) / name).wstring();
 
     sqlite3* destDb = nullptr;
     if (sqlite3_open(WideToUtf8(destPath).c_str(), &destDb) != SQLITE_OK) {
@@ -1174,9 +1360,10 @@ bool Storage::RunAutoBackupIfDue(int retentionCount) {
 
 std::vector<BackupEntry> Storage::ListBackups() const {
     std::vector<BackupEntry> out;
+    std::wstring targetDir = BackupDir();
     std::error_code ec;
-    if (!fs::exists(backupDir_, ec)) return out;
-    for (const auto& entry : fs::directory_iterator(backupDir_, ec)) {
+    if (!fs::exists(targetDir, ec)) return out;
+    for (const auto& entry : fs::directory_iterator(targetDir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         if (entry.path().extension() != L".db") continue;
         BackupEntry b;

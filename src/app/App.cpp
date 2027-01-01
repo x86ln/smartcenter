@@ -4,6 +4,7 @@
 #include "ui/RemindersView.h"
 #include "core/WinUtil.h"
 #include <algorithm>
+#include <filesystem>
 
 namespace sc {
 
@@ -285,12 +286,31 @@ void App::ToggleDrawerWider(int64_t drawerId) {
     }
 }
 
+void App::ToggleDrawerFullHeight(int64_t drawerId) {
+    for (auto& d : drawers_) {
+        if (d.id == drawerId) {
+            d.fullHeight = !d.fullHeight;
+            storage_.UpdateDrawer(d);
+            auto it = openDrawers_.find(drawerId);
+            if (it != openDrawers_.end() && it->second) {
+                it->second->UpdateDrawerModel(d);
+            }
+            break;
+        }
+    }
+}
+
 void App::ShowDrawerContextMenu(int64_t drawerId, POINT screenPt) {
     if (!cabinet_) return;
     bool open = IsDrawerOpen(drawerId);
+    bool isFullH = false;
+    for (const auto& d : drawers_) {
+        if (d.id == drawerId) { isFullH = d.fullHeight; break; }
+    }
 
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 2001, L"Drawer Properties...");
+    AppendMenuW(menu, MF_STRING | (isFullH ? MF_CHECKED : 0), 2008, L"Open Full Height (to Screen Edge)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 2002, L"New Folder...");
     AppendMenuW(menu, MF_STRING, 2003, L"Add File Folder...");
@@ -311,6 +331,7 @@ void App::ShowDrawerContextMenu(int64_t drawerId, POINT screenPt) {
 
     switch (cmd) {
     case 2001: EditDrawerProperties(drawerId); break;
+    case 2008: ToggleDrawerFullHeight(drawerId); break;
     case 2002: PromptCreateFolder(drawerId, false); break;
     case 2003: PromptCreateFolder(drawerId, true); break;
     case 2004: MoveDrawerOrder(drawerId, -1); break;
@@ -324,12 +345,23 @@ void App::ShowDrawerContextMenu(int64_t drawerId, POINT screenPt) {
 void App::OpenCabinetPropertiesDialog() {
     if (!cabinet_) return;
     CabinetSettings copy = settings_;
-    if (ShowCabinetPropertiesDialog(cabinet_->Hwnd(), copy, config_.devMode)) {
+    bool prevDefaultFull = settings_.defaultFullHeight;
+    if (ShowCabinetPropertiesDialog(cabinet_->Hwnd(), copy, config_.devMode, storage_.BackupDir())) {
         if (!config_.devMode && copy.startWithWindows != IsStartupWithWindowsEnabled()) {
             SetStartupWithWindowsEnabled(copy.startWithWindows, config_.devMode);
         }
         settings_ = copy;
         storage_.SaveSettings(settings_);
+        if (settings_.defaultFullHeight != prevDefaultFull) {
+            for (auto& d : drawers_) {
+                d.fullHeight = settings_.defaultFullHeight;
+                storage_.UpdateDrawer(d);
+                auto it = openDrawers_.find(d.id);
+                if (it != openDrawers_.end() && it->second) {
+                    it->second->UpdateDrawerModel(d);
+                }
+            }
+        }
         cabinet_->ApplySettingsAndLayout();
         for (auto& [id, drw] : openDrawers_) {
             if (drw) drw->Invalidate();
@@ -343,22 +375,47 @@ void App::PromptCreateDrawer() {
     dm.name = L"New Drawer";
     dm.iconId = L"folder";
     dm.sortOrder = static_cast<int>(drawers_.size());
-    dm.widthDip = 210;
+    dm.widthDip = 216;
     dm.heightDip = settings_.defaultDrawerHeightDip;
+    dm.fullHeight = settings_.defaultFullHeight;
 
-    if (ShowDrawerDialog(cabinet_->Hwnd(), dm, true)) {
+    StarterFolderChoice starter{};
+    if (ShowDrawerDialog(cabinet_->Hwnd(), dm, true, &starter)) {
         dm.id = storage_.CreateDrawer(dm);
         if (dm.id > 0) {
-            // Seed a starter shortcuts folder so the new drawer is immediately ready for drag-and-drop
-            FolderModel f;
-            f.drawerId = dm.id;
-            f.name = L"My Shortcuts";
-            f.type = FolderType::Shortcuts;
-            f.tabColor = GetFolderTabColors()[drawers_.size() % GetFolderTabColors().size()].rgb;
-            f.iconId = L"folder";
-            f.sortOrder = 0;
-            dm.activeFolderId = storage_.CreateFolder(f);
-            storage_.UpdateDrawer(dm);
+            if (starter.createFolder) {
+                FolderModel f;
+                f.drawerId = dm.id;
+                f.type = starter.folderType;
+                f.tabColor = GetFolderTabColors()[drawers_.size() % GetFolderTabColors().size()].rgb;
+                f.sortOrder = 0;
+                switch (starter.folderType) {
+                case FolderType::Reminders:
+                    f.name = starter.folderName.empty() ? L"Reminders" : starter.folderName;
+                    f.iconId = L"reminders";
+                    break;
+                case FolderType::Calendar:
+                    f.name = starter.folderName.empty() ? L"Calendar" : starter.folderName;
+                    f.iconId = L"calendar";
+                    break;
+                case FolderType::Addresses:
+                    f.name = starter.folderName.empty() ? L"Addresses" : starter.folderName;
+                    f.iconId = L"addresses";
+                    break;
+                case FolderType::FileFolder:
+                    f.name = starter.folderName.empty() ? L"Files" : starter.folderName;
+                    f.iconId = L"folder";
+                    f.directoryPath = starter.directoryPath;
+                    break;
+                case FolderType::Shortcuts:
+                default:
+                    f.name = starter.folderName.empty() ? L"My Shortcuts" : starter.folderName;
+                    f.iconId = L"apps";
+                    break;
+                }
+                dm.activeFolderId = storage_.CreateFolder(f);
+                storage_.UpdateDrawer(dm);
+            }
 
             drawers_ = storage_.LoadDrawers();
             cabinet_->EnsureDrawerVisible(dm.id);
@@ -372,7 +429,7 @@ void App::EditDrawerProperties(int64_t drawerId) {
     for (auto& d : drawers_) {
         if (d.id == drawerId) {
             DrawerModel copy = d;
-            if (ShowDrawerDialog(cabinet_->Hwnd(), copy, false)) {
+            if (ShowDrawerDialog(cabinet_->Hwnd(), copy, false, nullptr)) {
                 d = copy;
                 storage_.UpdateDrawer(d);
                 auto it = openDrawers_.find(drawerId);
@@ -434,11 +491,27 @@ void App::PromptCreateFolder(int64_t drawerId, bool forceFileFolder) {
     auto existing = storage_.LoadFolders(drawerId);
     FolderModel f;
     f.drawerId = drawerId;
-    f.type = forceFileFolder ? FolderType::FileFolder : FolderType::Shortcuts;
+    if (forceFileFolder) {
+        f.type = FolderType::FileFolder;
+    } else if (!existing.empty()) {
+        // Smart default: match the drawer's existing folder type (e.g., adding a folder to Reminders defaults to Reminders!)
+        f.type = existing.front().type;
+    } else {
+        // Fall back to matching drawer icon hint
+        f.type = FolderType::Shortcuts;
+        for (const auto& d : drawers_) {
+            if (d.id == drawerId) {
+                if (d.iconId == L"reminders") f.type = FolderType::Reminders;
+                else if (d.iconId == L"calendar") f.type = FolderType::Calendar;
+                else if (d.iconId == L"addresses") f.type = FolderType::Addresses;
+                break;
+            }
+        }
+    }
     f.tabColor = GetFolderTabColors()[existing.size() % GetFolderTabColors().size()].rgb;
     f.sortOrder = static_cast<int>(existing.size());
 
-    if (ShowFolderDialog(cabinet_->Hwnd(), f, true, forceFileFolder)) {
+    if (ShowFolderDialog(cabinet_->Hwnd(), f, true, forceFileFolder, true)) {
         f.id = storage_.CreateFolder(f);
         if (f.id > 0) {
             for (auto& d : drawers_) {
@@ -466,7 +539,8 @@ void App::EditFolderProperties(int64_t drawerId, int64_t folderId) {
     auto opt = storage_.GetFolder(folderId);
     if (!opt) return;
     FolderModel f = *opt;
-    if (ShowFolderDialog(cabinet_->Hwnd(), f, false, false)) {
+    bool canChangeType = (storage_.GetFolderItemCount(folderId) == 0);
+    if (ShowFolderDialog(cabinet_->Hwnd(), f, false, false, canChangeType)) {
         storage_.UpdateFolder(f);
         auto it = openDrawers_.find(drawerId);
         if (it != openDrawers_.end() && it->second) {
@@ -648,11 +722,23 @@ void App::RunManualBackup() {
     if (!cabinet_) return;
     std::wstring path;
     if (storage_.CreateBackupNow(&path)) {
-        std::wstring msg = L"Local backup created successfully:\n\n" + path;
+        // Open File Explorer straight to the backup folder with the new backup file highlighted
+        // (especially helpful because %APPDATA% is hidden by default in Windows Explorer!)
+        RevealInExplorer(path);
+        std::wstring msg = L"Local backup created successfully:\n\n" + path +
+                           L"\n\nFile Explorer has been opened to your backups folder.";
         MessageBoxW(cabinet_->Hwnd(), msg.c_str(), L"SmartCenter Backup", MB_ICONINFORMATION | MB_OK);
     } else {
         MessageBoxW(cabinet_->Hwnd(), L"Could not create backup file.", L"SmartCenter Backup", MB_ICONERROR | MB_OK);
     }
+}
+
+void App::OpenBackupsFolder() {
+    if (!cabinet_) return;
+    std::wstring dir = storage_.BackupDir();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    LaunchTarget(cabinet_->Hwnd(), dir);
 }
 
 void App::RunRestoreBackupDialog() {

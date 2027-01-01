@@ -39,6 +39,7 @@ public:
     int GetDrawerDisplayWidthDip(int64_t drawerId) const;
     void RepositionAllOpenDrawers();
     void ToggleDrawerWider(int64_t drawerId);
+    void ToggleDrawerFullHeight(int64_t drawerId);
 
     // Menus & customization dialogs
     void ShowDrawerContextMenu(int64_t drawerId, POINT screenPt);
@@ -64,6 +65,7 @@ public:
 
     // Backups & Lifecycle
     void RunManualBackup();
+    void OpenBackupsFolder();
     void RunRestoreBackupDialog();
     void ShowAbout();
     void RequestExit();

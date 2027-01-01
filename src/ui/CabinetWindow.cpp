@@ -43,7 +43,9 @@ bool CabinetWindow::Create(bool disableAppBar) {
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     if (!EnsureCabinetClassRegistered(hInst)) return false;
 
-    MonitorInfoEx mon = FindMonitorByDevice(app_.Settings().monitorDevice);
+    MonitorInfoEx mon = (app_.Settings().monitorDevice == kMonitorSpanAll)
+        ? FindMonitorByDevice(L"")
+        : FindMonitorByDevice(app_.Settings().monitorDevice);
     dpi_ = mon.dpi;
     int barHPx = DipToPx(kBarHeightDip, dpi_);
 
@@ -87,7 +89,9 @@ void CabinetWindow::ApplySettingsAndLayout() {
     if (!hwnd_ || inApplyLayout_) return;
     inApplyLayout_ = true;
     const auto& s = app_.Settings();
-    MonitorInfoEx mon = FindMonitorByDevice(s.monitorDevice);
+    MonitorInfoEx mon = (s.monitorDevice == kMonitorSpanAll)
+        ? FindMonitorByDevice(L"")
+        : FindMonitorByDevice(s.monitorDevice);
     dpi_ = mon.dpi;
     int barHPx = DipToPx(kBarHeightDip, dpi_);
     int collapsedHPx = std::max(3, DipToPx(4, dpi_));
@@ -286,6 +290,7 @@ void CabinetWindow::ShowCabinetMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 1003, L"Close All Drawers");
     AppendMenuW(menu, MF_STRING, 1004, L"Backup Data Now...");
+    AppendMenuW(menu, MF_STRING, 1008, L"Open Backups Folder...");
     AppendMenuW(menu, MF_STRING, 1005, L"Restore from Backup...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 1006, L"About SmartCenter...");
@@ -310,6 +315,7 @@ void CabinetWindow::ShowCabinetMenu() {
     case 1002: app_.PromptCreateDrawer(); break;
     case 1003: app_.CloseAllDrawers(); break;
     case 1004: app_.RunManualBackup(); break;
+    case 1008: app_.OpenBackupsFolder(); break;
     case 1005: app_.RunRestoreBackupDialog(); break;
     case 1006: app_.ShowAbout(); break;
     case 1007: app_.RequestExit(); break;

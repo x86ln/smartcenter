@@ -9,6 +9,7 @@
 #include "app/App.h"
 #include "core/WinUtil.h"
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -53,8 +54,48 @@ int DrawerWindow::TargetWidthDip() const {
     return pref > 0 ? std::clamp(pref, 180, 1080) : base;
 }
 
+MonitorInfoEx DrawerWindow::MonitorForSlot() const {
+    POINT pt{ (slotRectPx_.left + slotRectPx_.right) / 2, (slotRectPx_.top + slotRectPx_.bottom) / 2 };
+    HMONITOR hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (hmon) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hmon, &mi)) {
+            MonitorInfoEx out;
+            out.hmon = hmon;
+            out.deviceName = mi.szDevice;
+            out.bounds = mi.rcMonitor;
+            out.workArea = mi.rcWork;
+            out.isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            UINT dpiX = 96, dpiY = 96;
+            if (SUCCEEDED(GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY))) out.dpi = dpiX;
+            return out;
+        }
+    }
+    return FindMonitorByDevice(app_.Settings().monitorDevice);
+}
+
+int DrawerWindow::MaxAvailableHeightPx() const {
+    MonitorInfoEx mon = MonitorForSlot();
+    int availPx = (dockEdge_ == DockEdge::Top)
+        ? (mon.workArea.bottom - slotRectPx_.bottom)
+        : (slotRectPx_.top - mon.workArea.top);
+    return std::max(DipToPx(160, dpi_), availPx);
+}
+
 int DrawerWindow::TargetHeightDip() const {
-    return std::clamp(drawer_.heightDip, 190, 740);
+    if (drawer_.fullHeight) {
+        return std::max(190, PxToDip(MaxAvailableHeightPx(), dpi_));
+    }
+    return std::max(190, drawer_.heightDip);
+}
+
+int DrawerWindow::TargetHeightPx() const {
+    int maxH = MaxAvailableHeightPx();
+    if (drawer_.fullHeight) {
+        return maxH;
+    }
+    return std::clamp(DipToPx(std::max(190, drawer_.heightDip), dpi_), DipToPx(190, dpi_), maxH);
 }
 
 bool DrawerWindow::Open(RECT cabinetSlotRectPx, DockEdge dockEdge, bool animate) {
@@ -64,7 +105,7 @@ bool DrawerWindow::Open(RECT cabinetSlotRectPx, DockEdge dockEdge, bool animate)
     slotRectPx_ = cabinetSlotRectPx;
     dockEdge_ = dockEdge;
 
-    MonitorInfoEx mon = FindMonitorByDevice(app_.Settings().monitorDevice);
+    MonitorInfoEx mon = MonitorForSlot();
     dpi_ = mon.dpi;
 
     folders_ = app_.DB().LoadFolders(drawer_.id);
@@ -80,7 +121,7 @@ bool DrawerWindow::Open(RECT cabinetSlotRectPx, DockEdge dockEdge, bool animate)
     }
     BuildActiveFolderView();
 
-    int fullHPx = DipToPx(TargetHeightDip(), dpi_);
+    int fullHPx = TargetHeightPx();
     int startHPx = animate ? DipToPx(32, dpi_) : fullHPx;
 
     int wPx = std::max<int>(slotRectPx_.right - slotRectPx_.left, DipToPx(TargetWidthDip(), dpi_));
@@ -114,10 +155,10 @@ bool DrawerWindow::Open(RECT cabinetSlotRectPx, DockEdge dockEdge, bool animate)
         animClosing_ = false;
         animStartTick_ = GetTickCount();
         animFromH_ = startHPx;
-        animToH_ = DipToPx(TargetHeightDip(), dpi_);
+        animToH_ = TargetHeightPx();
         SetTimer(hwnd_, kAnimTimerId, 15, nullptr);
     } else {
-        ApplyCurrentRect(DipToPx(TargetHeightDip(), dpi_));
+        ApplyCurrentRect(TargetHeightPx());
     }
     return true;
 }
@@ -162,14 +203,10 @@ void DrawerWindow::DestroyImmediate() {
 
 void DrawerWindow::ApplyCurrentRect(int currentHeightPx) {
     if (!hwnd_ || !IsWindow(hwnd_)) return;
-    MonitorInfoEx mon = FindMonitorByDevice(app_.Settings().monitorDevice);
+    MonitorInfoEx mon = MonitorForSlot();
     int slotW = slotRectPx_.right - slotRectPx_.left;
     int wPx = std::max(slotW, DipToPx(TargetWidthDip(), dpi_));
-    // Clamp height cleanly to available monitor workArea so drawers never clip behind taskbars
-    int availPx = (dockEdge_ == DockEdge::Top)
-        ? (mon.workArea.bottom - slotRectPx_.bottom - DipToPx(6, dpi_))
-        : (slotRectPx_.top - mon.workArea.top - DipToPx(6, dpi_));
-    int maxAvailH = std::max(DipToPx(160, dpi_), availPx);
+    int maxAvailH = MaxAvailableHeightPx();
     currentHeightPx = std::clamp(currentHeightPx, DipToPx(24, dpi_), maxAvailH);
 
     int xPx = slotRectPx_.left;
@@ -186,7 +223,7 @@ void DrawerWindow::RepositionToSlot(RECT cabinetSlotRectPx, DockEdge dockEdge) {
     dockEdge_ = dockEdge;
     if (!hwnd_ || !IsWindow(hwnd_)) return;
     if (!animating_) {
-        ApplyCurrentRect(DipToPx(TargetHeightDip(), dpi_));
+        ApplyCurrentRect(TargetHeightPx());
     }
     Invalidate();
 }
@@ -194,7 +231,7 @@ void DrawerWindow::RepositionToSlot(RECT cabinetSlotRectPx, DockEdge dockEdge) {
 void DrawerWindow::SyncPreferredWidth() {
     if (!hwnd_ || !IsWindow(hwnd_)) return;
     app_.OnDrawerWidthChanged(drawer_.id);
-    ApplyCurrentRect(DipToPx(TargetHeightDip(), dpi_));
+    ApplyCurrentRect(TargetHeightPx());
     Invalidate();
 }
 
@@ -206,7 +243,10 @@ void DrawerWindow::ToggleWiderWidth() {
 
 void DrawerWindow::UpdateDrawerModel(const DrawerModel& d) {
     drawer_ = d;
-    if (hwnd_) SetWindowTextW(hwnd_, drawer_.name.c_str());
+    if (hwnd_) {
+        SetWindowTextW(hwnd_, drawer_.name.c_str());
+        if (!animating_) ApplyCurrentRect(TargetHeightPx());
+    }
     Invalidate();
 }
 
@@ -598,9 +638,12 @@ LRESULT DrawerWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (resizeMode_ == ResizeMode::Height || resizeMode_ == ResizeMode::Corner) {
                 int delta = (dockEdge_ == DockEdge::Top) ? dyDip : -dyDip;
-                drawer_.heightDip = std::clamp(resizeStartHDip_ + delta, 190, 740);
+                int maxHDip = std::max(190, PxToDip(MaxAvailableHeightPx(), dpi_));
+                int newHDip = std::clamp(resizeStartHDip_ + delta, 190, maxHDip);
+                drawer_.heightDip = newHDip;
+                drawer_.fullHeight = (newHDip >= maxHDip - 6);
             }
-            ApplyCurrentRect(DipToPx(TargetHeightDip(), dpi_));
+            ApplyCurrentRect(TargetHeightPx());
             Invalidate();
             return 0;
         }

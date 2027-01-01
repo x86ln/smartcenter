@@ -49,6 +49,7 @@ private:
     void SetDaysVisible(int days);
     void OpenNewAppointmentAt(const std::wstring& dateIso, int startMinutes);
     void OpenEditAppointment(const AppointmentItem& ap);
+    void ConfirmAndDeleteAppointment(const AppointmentItem& ap);
 
     // Pop-out Month Picker window proc
     LRESULT HandleMonthPopupMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);

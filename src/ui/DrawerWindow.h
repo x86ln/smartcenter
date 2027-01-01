@@ -1,5 +1,6 @@
 #pragma once
 #include "core/Models.h"
+#include "core/WinUtil.h"
 #include "ui/FolderView.h"
 #include <windows.h>
 #include <d2d1.h>
@@ -64,6 +65,9 @@ private:
     void ComputeLayout(float wDip, float hDip);
     void Paint();
     void TickAnimation();
+    MonitorInfoEx MonitorForSlot() const;
+    int MaxAvailableHeightPx() const;
+    int TargetHeightPx() const;
     int TargetHeightDip() const;
     void ApplyCurrentRect(int currentHeightPx);
     void ShowFolderTabContextMenu(int64_t folderId, POINT screenPt);
